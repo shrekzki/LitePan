@@ -133,7 +133,7 @@ func posterURLFromRel(taskID int64, rel string) string {
 	if rel == "" {
 		return ""
 	}
-	return fmt.Sprintf("/api/admin/strm-scrape/poster?strm_task_id=%d&rel=%s", taskID, pathEscape(rel))
+	return fmt.Sprintf("/api/admin/strm-scrape/poster?strm_task_id=%d&rel=%s&v=2", taskID, pathEscape(rel))
 }
 
 func boolToInt(v bool) int {
@@ -179,7 +179,8 @@ func (s *Service) rebuildIndexLocked(ctx context.Context, strmTaskID int64) erro
 	if err != nil {
 		return err
 	}
-	works = filterWorksByScope(works, s.GetScope(strmTaskID).ExcludedDirs)
+	excluded := s.GetScope(strmTaskID).ExcludedDirs
+	works = filterWorksByScope(works, excluded)
 	items := make([]Item, 0, len(works))
 	rels := make([]string, 0, len(works))
 	for _, g := range works {
@@ -212,6 +213,9 @@ func (s *Service) rebuildIndexLocked(ctx context.Context, strmTaskID int64) erro
 		}
 	}
 	if err := writeIndexMeta(tx, "schema", indexSchemaVersion); err != nil {
+		return err
+	}
+	if err := writeIndexMeta(tx, "scope", strings.Join(excluded, "\x00")); err != nil {
 		return err
 	}
 	if err := writeIndexMeta(tx, "root", root); err != nil {
@@ -456,6 +460,9 @@ func (s *Service) ensureIndexLocked(ctx context.Context, strmTaskID int64, root 
 		if storedAbs != rootAbs {
 			return s.rebuildIndexLocked(ctx, strmTaskID)
 		}
+	}
+	if scope, _ := readIndexMeta(db, "scope"); scope != strings.Join(s.GetScope(strmTaskID).ExcludedDirs, "\x00") {
+		return s.rebuildIndexLocked(ctx, strmTaskID)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM items`).Scan(&n); err != nil || n == 0 {

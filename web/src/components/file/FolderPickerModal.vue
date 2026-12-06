@@ -25,6 +25,9 @@ const props = withDefaults(
     initialPath?: string;
     rootAnchor?: { parentId: string; path: string; label?: string };
     multiSelect?: boolean;
+    preferRecent?: boolean;
+    preferredFilm?: string;
+    preferredVersion?: string;
     initialSelections?: FolderSelection[];
     initialLocationMode?: "preserve" | "root";
     selectionRestoreMode?: "preserve" | "reset";
@@ -312,6 +315,9 @@ function onResolve(folder: {
           :initial-path="selAccount === accountId ? effectiveInitialPath : ''"
           :root-anchor="selAccount === accountId ? effectiveRootAnchor : undefined"
           :multi-select="multiSelect"
+          :prefer-recent="preferRecent"
+          :preferred-film="preferredFilm"
+          :preferred-version="preferredVersion"
           :selected-items="multiSelect ? selectedItems : undefined"
           :favorites="favorites"
           :favorites-loading="favoritesLoading"

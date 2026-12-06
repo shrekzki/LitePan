@@ -3,7 +3,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import "media-chrome";
 import "media-chrome/dist/lang/zh-CN.js";
 import { setLanguage } from "media-chrome/dist/utils/i18n.js";
-import { filesApi } from "@/api/files";
+import { filesApi, vidHubPlaybackURL } from "@/api/files";
+import { useAuthStore } from "@/stores/auth";
+import { getApiErrorMessage } from "@/api/client";
 import type { FileItem } from "@/api/types";
 import { useBodyScrollLock } from "@/composables/useBodyScrollLock";
 import { fileKind } from "@/utils/fileIcon";
@@ -26,6 +28,27 @@ const emit = defineEmits<{
   close: [];
   download: [file: FileItem];
 }>();
+
+const auth = useAuthStore();
+const openingVidHub = ref(false);
+const preparedVidHub = ref<{ fileId: string; url: string } | null>(null);
+
+async function openCurrentInVidHub() {
+  const file = currentFile.value;
+  if (!file || openingVidHub.value) return;
+  openingVidHub.value = true;
+  try {
+    const url = await vidHubPlaybackURL(props.accountId, file);
+    if (currentFile.value?.id !== file.id) return;
+    preparedVidHub.value = { fileId: file.id, url };
+    videoRef.value?.pause();
+    window.location.href = url;
+  } catch (error) {
+    showNotice(getApiErrorMessage(error, "无法生成 VidHub 播放链接"));
+  } finally {
+    openingVidHub.value = false;
+  }
+}
 
 const videoRef = ref<HTMLVideoElement | null>(null);
 const episodeListRef = ref<HTMLElement | null>(null);
@@ -446,7 +469,16 @@ onUnmounted(() => {
         download-label="下载当前视频"
         @close="emit('close')"
         @download="downloadCurrent"
-      />
+      >
+        <template #actions>
+          <a v-if="preparedVidHub && preparedVidHub.fileId === currentFile?.id"
+            class="vidhub-action" :href="preparedVidHub.url">用 VidHub 播放</a>
+          <button v-else-if="auth.isAdmin && currentFile" type="button" class="vidhub-action"
+            :disabled="openingVidHub" @click="openCurrentInVidHub">
+            {{ openingVidHub ? "准备中…" : "用 VidHub 播放" }}
+          </button>
+        </template>
+      </PreviewHeader>
 
       <section class="video-preview__stage">
         <media-controller class="video-preview__controller">
@@ -610,6 +642,15 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.vidhub-action {
+  width: auto !important;
+  align-self: center;
+  white-space: nowrap;
+  padding: 6px;
+  color: inherit;
+  font-size: 12px;
+}
+
 .video-preview {
   min-height: 560px;
 }

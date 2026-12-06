@@ -1,3 +1,4 @@
+import { fileKind } from "@/utils/fileIcon";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
 import type { FileItem } from "@/api/types";
 import { renameSelectionEnd } from "@/utils/fileName";
@@ -25,6 +26,7 @@ export function useFileTableInline(options: {
   createFolder: (name: string) => Promise<boolean>;
   deleteFile: (file: FileItem, hooks?: DeleteFileHooks) => Promise<boolean>;
   downloadFile: (file: FileItem) => void;
+  playInVidHub: (file: FileItem) => void;
   moveFile: (file: FileItem) => void;
   copyFile: (file: FileItem) => void;
   batchDeleteFiles: () => void;
@@ -144,6 +146,7 @@ export function useFileTableInline(options: {
     if (!options.isAdmin.value) return [];
     const items: ContextMenuItem[] = [];
     if (!file.is_dir) items.push({ action: "download", label: "下载" });
+    if (fileKind(file) === "video") items.push({ action: "vidhub", label: "用 VidHub 播放" });
     if (options.coverExtractEnabled.value && !file.is_dir && /\.(mp4|mkv|mov|webm)$/i.test(file.name)) {
       items.push({ action: "cover-extract", label: "生成视频海报" });
     }
@@ -271,6 +274,7 @@ export function useFileTableInline(options: {
     if (!file) return;
 
     if (action === "download") options.downloadFile(file);
+    if (action === "vidhub") options.playInVidHub(file);
     if (action === "name-align") options.nameAlignFile(file);
     if (action === "cover-extract") options.coverExtractFile(file);
     if (action === "share-create") {

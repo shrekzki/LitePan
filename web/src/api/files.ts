@@ -255,3 +255,13 @@ export const filesApi = {
     return readHeadBytes(response, 32 * 1024);
   },
 };
+
+
+export async function vidHubPlaybackURL(accountId: number, file: { id: string; name: string }) {
+  const { path } = await http.post<{ path: string }>("/files/external-play-link", undefined, {
+    account_id: accountId, file_id: file.id, file_name: file.name,
+  });
+  const media = new URL(path, window.location.origin);
+  const params = new URLSearchParams({ url: media.href, filename: file.name, "x-source": "LitePan" });
+  return `open-vidhub://x-callback-url/play?${params}`;
+}

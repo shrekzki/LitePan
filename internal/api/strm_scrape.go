@@ -1,7 +1,6 @@
 package api
 
 import (
-	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -159,6 +158,28 @@ func (h *Handler) listStrmScrapeItems(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, items)
 }
 
+func (h *Handler) getStrmScrapeSourceLocations(w http.ResponseWriter, r *http.Request) {
+	if !ensureServiceReady(w, h.strmScrape != nil && h.files != nil) {
+		return
+	}
+	taskID, err := strmTaskIDQuery(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	itemID := strings.TrimSpace(r.URL.Query().Get("item_id"))
+	if len(itemID) != 16 {
+		writeErr(w, domain.Errorf(domain.CodeValidation, "刮削条目标识无效"))
+		return
+	}
+	result, err := h.strmScrape.LocateSources(r.Context(), taskID, itemID, h.files)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, result)
+}
+
 func (h *Handler) refreshStrmScrapeIndex(w http.ResponseWriter, r *http.Request) {
 	if !ensureServiceReady(w, h.strmScrape != nil) {
 		return
@@ -274,6 +295,6 @@ func (h *Handler) getStrmScrapePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	_, _ = io.Copy(w, f)
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = f.WriteTo(w)
 }

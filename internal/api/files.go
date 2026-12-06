@@ -1,10 +1,17 @@
 package api
 
 import (
+	"crypto/rand"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
 
 	"litepan/internal/domain"
 	"litepan/internal/playback"
+	"litepan/internal/strm"
 )
 
 type fileDTO struct {
@@ -93,6 +100,54 @@ func (h *Handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.playback.ServeHTTP(w, r, req, intent); err != nil {
+		writeErr(w, err)
+	}
+}
+
+var externalPlaybackSecret = []byte(rand.Text())
+
+func localPlaybackPeer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
+func (h *Handler) issueExternalPlayback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	account, err := parseQueryInt64(r, "account_id")
+	if err != nil || account <= 0 || strings.TrimSpace(q.Get("file_id")) == "" || !localPlaybackPeer(r) {
+		writeErr(w, domain.Errf(domain.CodePermissionDenied))
+		return
+	}
+	params := url.Values{
+		"account_id": {strconv.FormatInt(account, 10)},
+		"file_id":    {q.Get("file_id")},
+		"file_name":  {q.Get("file_name")},
+		"expires":    {strconv.FormatInt(time.Now().Add(12*time.Hour).Unix(), 10)},
+	}
+	params.Set("signature", strm.SignPath(params.Encode(), externalPlaybackSecret))
+	w.Header().Set("Cache-Control", "no-store")
+	writeOK(w, map[string]string{"path": "/api/files/external-play?" + params.Encode()})
+}
+
+func (h *Handler) externalPlayback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	signature := q.Get("signature")
+	q.Del("signature")
+	expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
+	if err != nil || time.Now().Unix() >= expires || !localPlaybackPeer(r) ||
+		!strm.VerifyPath(q.Encode(), signature, externalPlaybackSecret) {
+		writeErr(w, domain.Errf(domain.CodePermissionDenied))
+		return
+	}
+	account, err := parseQueryInt64(r, "account_id")
+	if err != nil || h.playback == nil {
+		writeErr(w, domain.Errf(domain.CodeNotImplement))
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	if err := h.playback.ServeHTTP(w, r, playback.Request{
+		AccountID: account, FileID: q.Get("file_id"),
+	}, playback.Intent{Inline: true, ForceProxy: true, FileName: q.Get("file_name")}); err != nil {
 		writeErr(w, err)
 	}
 }

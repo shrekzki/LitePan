@@ -155,23 +155,36 @@ func clearScrapedMetadata(g workGroup) error {
 	if g.flatFile != "" {
 		return clearFlatScrapedMetadata(g)
 	}
-	return filepath.WalkDir(g.absDir, func(path string, d fs.DirEntry, walkErr error) error {
+	var metadata []string
+	err := filepath.WalkDir(g.absDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !isScrapedMetadataFile(d.Name()) {
+		if d.IsDir() {
+			if path != g.absDir && !isStructuralWorkSubdir(path) {
+				return fs.SkipDir
+			}
 			return nil
 		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
+		if isScrapedMetadataFile(d.Name()) {
+			metadata = append(metadata, path)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, path := range metadata {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // clearFlatScrapedMetadata 清理扁平单文件作品的元数据（stem.nfo 与 stem-*.图片）。
 func clearFlatScrapedMetadata(g workGroup) error {
-	stem := strings.TrimSuffix(g.flatFile, filepath.Ext(g.flatFile))
+	stem := strings.TrimSuffix(filepath.Base(g.flatFile), filepath.Ext(g.flatFile))
 	if stem == "" {
 		return nil
 	}

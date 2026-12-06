@@ -25,8 +25,10 @@ const emit = defineEmits<{
     </div>
 
     <div class="preview-header__actions">
+      <slot name="actions" />
       <button
         type="button"
+        class="preview-header__download"
         :aria-label="downloadLabel || '下载当前文件'"
         title="下载"
         @click="emit('download')"
@@ -140,7 +142,7 @@ const emit = defineEmits<{
   .preview-header { height: 58px; padding: 0 8px; gap: 4px; }
   .preview-header__back span,
   .preview-header__title span,
-  .preview-header__actions button:first-child { display: none; }
+  .preview-header__actions .preview-header__download { display: none; }
   .preview-header__back { padding: 9px 12px; }
   .preview-header__title strong { max-width: 50vw; font-size: 12px; }
   .preview-header__actions { gap: 0; }

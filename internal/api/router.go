@@ -434,6 +434,7 @@ func NewRouter(d Deps) http.Handler {
 					r.Post("/stop", h.stopStrmScrape)
 					r.Get("/progress", h.getStrmScrapeProgress)
 					r.Get("/items", h.listStrmScrapeItems)
+					r.Get("/source-locations", h.getStrmScrapeSourceLocations)
 					r.Post("/refresh-index", h.refreshStrmScrapeIndex)
 					r.Post("/rematch", h.rematchStrmScrapeItem)
 					r.Post("/rescrape", h.rescrapeStrmScrapeItem)
@@ -473,6 +474,8 @@ func NewRouter(d Deps) http.Handler {
 			r.Post("/qr/poll", h.pollQRLogin)
 		})
 		r.Route("/files", func(r chi.Router) {
+			r.Get("/external-play", h.externalPlayback)
+			r.Head("/external-play", h.externalPlayback)
 			r.Group(func(r chi.Router) {
 				r.Use(h.requirePublicOrAdmin)
 				r.Get("/list", h.listFiles)
@@ -482,6 +485,7 @@ func NewRouter(d Deps) http.Handler {
 			})
 			r.Group(func(r chi.Router) {
 				r.Use(h.requireAdmin)
+				r.Post("/external-play-link", h.issueExternalPlayback)
 				r.Delete("/delete", h.deleteFiles)
 				r.Post("/move", h.moveFiles)
 				r.Post("/copy", h.copyFiles)

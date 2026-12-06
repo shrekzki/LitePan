@@ -1,5 +1,24 @@
 <template>
   <div class="cross-transfer">
+    <section v-if="handoff" class="ms-handoff" aria-label="盘搜待转入">
+      <strong>{{ handoff.film || '盘搜待转入' }}</strong>
+      <p v-if="handoff.version && handoff.version !== handoff.film">{{ handoff.version }}</p>
+      <p v-if="!handoffRoute">找不到对应的 123 秒传线路，请检查线路选择。</p>
+      <template v-else-if="handoffRouteActive">
+        <p>先在官方分享页转存到源网盘，再选择该版本所在的目录。确认目标后可预检或转入。</p>
+        <p v-if="rememberedInbox">收件目录 {{ rememberedInbox.path }}</p>
+        <p v-if="destinationCheck === 'checking'" role="status">正在核验已记住的 123 目标目录…</p>
+        <p v-else-if="destinationCheck === 'unavailable'" role="status">无法核验已记住的 123 目标目录，请手动选择。</p>
+        <p v-else-if="destinationCheck === 'ready'" role="status">已预填 123 目标目录，可在下方更改。</p>
+        <div class="ms-handoff-actions">
+          <button v-if="src?.sources.length === 1" type="button" class="ct-btn" :disabled="!!running"
+            @click="rememberFolder('src')">记住当前源目录为收件目录</button>
+          <button v-if="dst" type="button" class="ct-btn" :disabled="!!running"
+            @click="rememberFolder('dst')">记住当前 123 目标目录</button>
+        </div>
+      </template>
+      <p v-else>此候选的首选线路已更改，请核对当前源网盘和目标网盘。</p>
+    </section>
     <div class="transfer-shell">
       <div class="transfer-topbar">
         <div class="tb-side tb-src">
@@ -64,7 +83,7 @@
 
       <div class="panel dst">
         <div class="panel-pick">
-          <button class="combo" @click="openPicker('dst')">
+          <button class="combo" :aria-label="dst ? '更改目标目录' : '选择目标目录'" @click="openPicker('dst')">
             <span class="c-ic"><SvgIcon name="hdd" size="1em" /></span>
             <span class="c-text" :class="{ placeholder: !dst }">{{ dst ? (dst.accName + ' · ' + dst.path) : '选择账号 · 目录' }}</span>
             <span class="c-caret"><SvgIcon name="chevron-down" size="1em" /></span>
@@ -246,7 +265,10 @@
       :account-id="pickerInitialAccountId"
       :initial-path="pickerInitialPath"
       :multi-select="pickerMode === 'src'"
-      :initial-location-mode="pickerMode === 'src' ? 'root' : 'preserve'"
+      :initial-location-mode="pickerMode === 'src' && !pickerInitialPath ? 'root' : 'preserve'"
+      :prefer-recent="pickerMode === 'src' && handoffRouteActive"
+      :preferred-film="pickerMode === 'src' && handoffRouteActive ? handoff.film : ''"
+      :preferred-version="pickerMode === 'src' && handoffRouteActive ? handoff.version : ''"
       :selection-restore-mode="pickerMode === 'src' ? 'reset' : 'preserve'"
       :title="pickerMode === 'src' ? '选择源目录' : '选择目标目录'"
       :confirm-text="pickerMode === 'src' ? '确认选择' : '选择当前目录'"
@@ -308,6 +330,7 @@ import AppModal from "@/components/base/AppModal.vue";
 import CrossDriveTopologyView from "./CrossDriveTopologyView.vue";
 import FolderPickerModal from "@/components/file/FolderPickerModal.vue";
 import { accountsApi } from "@/api/accounts";
+import { filesApi } from "@/api/files";
 import {
   executeCrossTransferStream,
   listCrossTransferRoutes,
@@ -323,6 +346,7 @@ const { confirm, showConfirm } = useConfirm();
 const SOFT_FOLDER_LIMIT = 10
 const router = useRouter()
 
+const HANDOFF_FOLDERS_KEY = 'litepan:mediasearch-transfer-folders'
 const CT_SETTINGS_STORAGE_KEY = 'litepan:cross-transfer:settings'
 const CT_PROBE_NOTICE_KEY = 'litepan:cross-transfer:probe-notice-dismissed'
 const FOOTER_TIP_INTERVAL_MS = 6000
@@ -664,6 +688,109 @@ function swap() {
   notify('success', `已交换方向：${srcPan.value.name} → ${dstPan.value.name}`)
 }
 
+const handoff = computed(() => {
+  const source = router.currentRoute.value.query.from
+  if (source !== 'baidu' && source !== '115') return null
+  // Read the encoded fragment so film titles containing & and + round-trip.
+  const context = new URLSearchParams(window.location.hash.slice(1))
+  return {
+    source,
+    driver: source === 'baidu' ? 'baidu_open' : '115_open',
+    film: (context.get('film') || '').slice(0, 200),
+    version: (context.get('version') || '').slice(0, 240),
+  }
+})
+const handoffRoute = computed(() => handoff.value && routes.value.find(route =>
+  route.from.driver === handoff.value.driver && route.to.driver === '123_open'))
+const handoffRouteActive = computed(() =>
+  Boolean(handoffRoute.value && activeId.value === handoffRoute.value.id && !swapped.value))
+watch([handoff, handoffRoute], ([context, route]) => {
+  if (!context || !route || running.value) return
+  activeId.value = route.id
+  swapped.value = false
+  reset()
+})
+const handoffFolders = ref({})
+function readHandoffFolders() {
+  try {
+    return JSON.parse(localStorage.getItem(HANDOFF_FOLDERS_KEY) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function rememberedFolder(mode) {
+  if (!handoffRouteActive.value) return null
+  const folder = handoffFolders.value[handoff.value.source]?.[mode]
+  if (!folder || typeof folder.path !== 'string' || !folder.path.startsWith('/')) return null
+  const account = accountsFor(mode === 'src' ? srcDriver.value : dstDriver.value)
+    .find(account => Number(account.id) === folder.accId)
+  return account ? folder : null
+}
+
+const rememberedInbox = computed(() => rememberedFolder('src'))
+const rememberedDestination = computed(() => rememberedFolder('dst'))
+const destinationCheck = ref('')
+let destinationRequest = 0
+
+async function resolveSavedDestination(folder) {
+  const segments = folder.path.split('/').filter(Boolean)
+  let parentId = ''
+  for (const segment of segments) {
+    const { items } = await filesApi.list(folder.accId, parentId, { forceRefresh: true })
+    const match = items.find(item => item.is_dir && item.name === segment)
+    if (!match) throw new Error('目录不存在')
+    parentId = String(match.id)
+  }
+  if (folder.parentId !== undefined && String(folder.parentId) !== parentId) {
+    throw new Error('目录已变化')
+  }
+  await filesApi.list(folder.accId, parentId, { forceRefresh: true })
+  return parentId
+}
+
+watch([handoff, rememberedDestination], async ([context, folder], _, onCleanup) => {
+  const request = ++destinationRequest
+  onCleanup(() => { destinationRequest++ })
+  destinationCheck.value = ''
+  if (!context || !folder || dst.value || running.value || (pickerOpen.value && pickerMode.value === 'dst')) return
+
+  const account = accountsFor(dstDriver.value).find(item => Number(item.id) === folder.accId)
+  if (!account) return
+  destinationCheck.value = 'checking'
+  try {
+    const parentId = await resolveSavedDestination(folder)
+    if (request !== destinationRequest || dst.value || running.value) return
+    dst.value = { accId: folder.accId, accName: account.name, parentId, path: folder.path }
+    destinationCheck.value = 'ready'
+  } catch {
+    if (request === destinationRequest) destinationCheck.value = 'unavailable'
+  }
+})
+
+function rememberFolder(mode) {
+  if (!handoffRouteActive.value || running.value) return
+  const selection = mode === 'src' ? src.value : dst.value
+  const folder = mode === 'src' ? selection?.sources[0] : selection
+  if (!folder || (mode === 'src' && selection.sources.length !== 1)) return
+  const source = handoff.value.source
+  const accId = Number(selection.accId)
+  const next = {
+    ...handoffFolders.value,
+    [source]: {
+      ...handoffFolders.value[source],
+      [mode]: { accId, path: folder.path, ...(mode === 'dst' ? { parentId: String(folder.parentId ?? '') } : {}) },
+    },
+  }
+  try {
+    localStorage.setItem(HANDOFF_FOLDERS_KEY, JSON.stringify(next))
+    handoffFolders.value = next
+    notify('success', mode === 'src' ? '已记住收件目录' : '已记住 123 目标目录')
+  } catch {
+    notify('warning', '浏览器存储不可用，未能记住目录')
+  }
+}
+
 function stopRun() {
   if (!running.value) return
   phaseStatus.value = ''
@@ -683,10 +810,16 @@ async function openPicker(mode) {
     return;
   }
   const cur = mode === "src" ? src.value : dst.value;
+  if (mode === 'dst') {
+    destinationRequest++;
+    destinationCheck.value = '';
+  }
+  const remembered = rememberedFolder(mode);
   pickerMode.value = mode;
   pickerAccounts.value = accs;
-  pickerInitialAccountId.value = Number(cur?.accId || accs[0]?.id || 0) || null;
-  pickerInitialPath.value = mode === 'src' ? '' : (cur?.path || '');
+  const initial = mode === 'src' ? (remembered ?? cur) : (cur ?? remembered);
+  pickerInitialAccountId.value = Number(initial?.accId || accs[0]?.id || 0) || null;
+  pickerInitialPath.value = (mode === 'src' ? remembered?.path : initial?.path) || '';
   pickerOpen.value = true;
 }
 
@@ -1256,6 +1389,7 @@ function deactivateUi() {
 
 onMounted(() => {
   loadCtSettings()
+  handoffFolders.value = readHandoffFolders()
   loadRoutes()
   loadAccounts()
 })
@@ -1268,6 +1402,17 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.ms-handoff {
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.ms-handoff p { margin: 4px 0; color: var(--text-muted); }
+.ms-handoff-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
 .cross-transfer {
   color: var(--text);
   --card-bg: var(--surface);

@@ -13,12 +13,13 @@ import { useUploadEntryController } from "@/composables/useUploadEntryController
 import CloudLocalUploadPanel from "@/components/file/CloudLocalUploadPanel.vue";
 import { useOfflineDownloads } from "@/composables/useOfflineDownloads";
 import { toast } from "@/composables/useToast";
-import { filesApi } from "@/api/files";
+import { filesApi, vidHubPlaybackURL } from "@/api/files";
 import { coverExtractApi } from "@/api/coverExtract";
 import type { Account, BrowserFavoriteItem, FileItem, FileNameAlignPreviewResult } from "@/api/types";
 import type { OfflineDownloadTask } from "@/types/offline-download";
 import { getApiErrorMessage } from "@/api/client";
 import { generateCurrentDirectoryStrm } from "@/api/strm";
+import { fetchStrmScrapeSourceLocations, type StrmScrapeSourceLocation } from "@/api/strmScrape";
 import { useStrmDirectoryPrompt } from "@/composables/useStrmDirectoryPrompt";
 import { useHomeFooterStatus } from "@/composables/useHomeFooterStatus";
 import { fileKind } from "@/utils/fileIcon";
@@ -35,6 +36,7 @@ import type { ActiveFilePreview, FilePreviewKind } from "./filePreview";
 import FolderPickerModal from "./FolderPickerModal.vue";
 import NameAlignModal from "./NameAlignModal.vue";
 import AppModal from "@/components/base/AppModal.vue";
+import AppButton from "@/components/base/AppButton.vue";
 import AppPlainModal from "@/components/base/AppPlainModal.vue";
 import AppInput from "@/components/base/AppInput.vue";
 import TaskPanel from "@/components/upload/TaskPanel.vue";
@@ -614,6 +616,67 @@ function saveAccountSwitchMode(mode: "dropdown" | "floating") {
   localStorage.setItem(ACCOUNT_SWITCH_MODE_STORAGE_KEY, mode);
 }
 
+const scrapeSourceOpen = ref(false);
+const scrapeSources = ref<StrmScrapeSourceLocation[]>([]);
+const scrapeSourceError = ref("");
+const scrapeSourceUnresolved = ref(0);
+const scrapeSourceChoosing = ref(false);
+const scrapeSourceNavigating = ref(false);
+const openedScrapeLocation = ref<StrmScrapeSourceLocation | null>(null);
+
+function scrapeSourceLabel(location: StrmScrapeSourceLocation) {
+  const account = accounts.value.find(item => item.id === location.account_id)?.name;
+  const path = location.crumbs.slice(1).map(crumb => crumb.name).join("/");
+  return `${account || "网盘"} · /${path}`;
+}
+
+async function openScrapeSource(location: StrmScrapeSourceLocation) {
+  if (scrapeSourceNavigating.value) return;
+  scrapeSourceNavigating.value = true;
+  try {
+    await store.openDirectory(location.account_id, location.crumbs, { forceRefresh: true });
+    if (error.value) {
+      scrapeSourceError.value = "无法打开源目录，目录可能已移动或账号暂不可用。";
+      scrapeSourceOpen.value = true;
+      return;
+    }
+    scrapeSourceOpen.value = false;
+    openedScrapeLocation.value = location;
+    if (scrapeSourceUnresolved.value) {
+      toast.info(`已打开源目录，另有 ${scrapeSourceUnresolved.value} 条 STRM 引用无法核对`);
+    }
+  } finally {
+    scrapeSourceNavigating.value = false;
+  }
+}
+
+async function restoreScrapeSource() {
+  const { scrapeTask, scrapeItem } = route.query;
+  if (typeof scrapeTask !== "string" || !/^\d+$/.test(scrapeTask) ||
+      typeof scrapeItem !== "string" || !/^[0-9a-f]{16}$/.test(scrapeItem)) return false;
+  try {
+    if (!isAdmin.value) throw new Error("请先登录 LitePan 管理员账号。");
+    const result = await fetchStrmScrapeSourceLocations(Number(scrapeTask), scrapeItem);
+    scrapeSources.value = result.locations.filter(location =>
+      location.crumbs.length && accounts.value.some(account => account.id === location.account_id));
+    scrapeSourceUnresolved.value = result.unresolved;
+    if (scrapeSources.value.length === 1) {
+      await openScrapeSource(scrapeSources.value[0]);
+      return true;
+    }
+    if (scrapeSources.value.length) {
+      scrapeSourceChoosing.value = true;
+      scrapeSourceOpen.value = true;
+      return true;
+    }
+    throw new Error("找不到可核对的源目录。文件可能已移动、改名或引用已失效。");
+  } catch (error) {
+    scrapeSourceError.value = getApiErrorMessage(error, error instanceof Error ? error.message : "无法定位源目录。");
+    scrapeSourceOpen.value = true;
+    return true;
+  }
+}
+
 async function restoreBrowserLocation() {
   const saved = loadSavedBrowserLocation();
   if (!saved) return false;
@@ -873,6 +936,16 @@ async function handleNameAlignApply() {
   }
 }
 
+async function playFileInVidHub(file: FileItem) {
+  const accountId = currentAccountId.value;
+  if (!accountId || fileKind(file) !== "video") return;
+  try {
+    window.location.href = await vidHubPlaybackURL(accountId, file);
+  } catch (error) {
+    toast.error(getApiErrorMessage(error, "无法生成 VidHub 播放链接"));
+  }
+}
+
 function resolvePreviewKind(file: FileItem, kind: ReturnType<typeof fileKind>): FilePreviewKind | null {
   if (kind === "video" || kind === "audio" || kind === "image" || kind === "pdf") return kind;
   if (kind === "text" || kind === "code") return "text";
@@ -922,7 +995,22 @@ async function onOpen(file: FileItem) {
   if (result?.action === "confirm") fileActions.downloadFile(file);
 }
 
+const directorySearch = ref("");
+const directorySearchTerms = computed(() =>
+  directorySearch.value.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean),
+);
+const directoryResults = computed(() => {
+  if (!directorySearchTerms.value.length) return files.value;
+  return files.value.filter(file => {
+    const name = file.name.normalize("NFKC").toLowerCase();
+    return directorySearchTerms.value.every(term => name.includes(term));
+  });
+});
+
+watch(directorySearch, () => { selectedIds.value = []; }, { flush: "sync" });
+
 watch([currentAccountId, breadcrumb], () => {
+  directorySearch.value = "";
   selectedIds.value = [];
   activePreview.value = null;
   if (nameAlignOpen.value) closeNameAlignModal();
@@ -959,7 +1047,8 @@ onMounted(async () => {
   // 公共系统配置只影响账号切换 UI 与 STRM 提示，不在文件首屏关键路径上，后台并行拉取。
   void loadPublicSystemConfig();
   await store.loadAccounts();
-  if (accounts.value.length) {
+  const openedScrapeSource = await restoreScrapeSource();
+  if (accounts.value.length && !openedScrapeSource) {
     const shouldResetToHome = consumeResetBrowserLocationOnce();
     if (shouldResetToHome) {
       await store.resetToDefaultAccount();
@@ -1024,6 +1113,26 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
 
 <template>
   <div class="browser" :class="{ 'browser--floating-accounts': floatingAccountSwitchEnabled }">
+    <AppModal :open="scrapeSourceOpen" title="刮削条目的源目录" @close="scrapeSourceOpen = false">
+      <p v-if="scrapeSourceError" role="status">{{ scrapeSourceError }}</p>
+      <template v-if="scrapeSourceChoosing">
+        <p>这张海报对应多个目录，请选择要检查的位置。</p>
+        <div class="scrape-source-options">
+          <AppButton v-for="location in scrapeSources" :key="`${location.account_id}:${location.crumbs.at(-1)?.id}`"
+            :disabled="scrapeSourceNavigating" variant="secondary" @click="openScrapeSource(location)">
+            {{ scrapeSourceLabel(location) }}
+          </AppButton>
+        </div>
+      </template>
+      <p v-if="scrapeSourceUnresolved">有 {{ scrapeSourceUnresolved }} 条 STRM 引用无法核对。</p>
+      <template #footer>
+        <a href="/admin?page=tasks&tab=strm" target="_blank" rel="noopener noreferrer">打开 STRM 任务</a>
+      </template>
+    </AppModal>
+    <div v-if="openedScrapeLocation" class="scrape-source-banner">
+      <span>刮削来源：{{ scrapeSourceLabel(openedScrapeLocation) }}</span>
+      <a href="/admin?page=tasks&tab=strm" target="_blank" rel="noopener noreferrer">整理后前往 STRM 任务同步</a>
+    </div>
     <FloatingAccountSwitcher
       v-if="floatingAccountSwitchEnabled"
       :accounts="accounts"
@@ -1040,6 +1149,11 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
       />
       <div v-if="accountSwitchMode === 'dropdown'" class="browser__divider" />
       <BreadcrumbNav :items="breadcrumb" @navigate="store.goTo" />
+      <label class="browser__directory-search">
+        <input v-model="directorySearch" type="search" aria-label="搜索当前目录"
+          placeholder="搜索当前目录" @keydown.esc.stop="directorySearch = ''" />
+        <span v-if="directorySearchTerms.length" role="status">{{ directoryResults.length }} 项</span>
+      </label>
     </div>
 
     <div v-if="isMobile && showBrowserFrame && breadcrumb.length > 1" class="browser__mobile-back">
@@ -1095,6 +1209,11 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
             :max-visible="7"
             @navigate="store.goTo"
           />
+          <label class="browser__directory-search">
+        <input v-model="directorySearch" type="search" aria-label="搜索当前目录"
+          placeholder="搜索当前目录" @keydown.esc.stop="directorySearch = ''" />
+        <span v-if="directorySearchTerms.length" role="status">{{ directoryResults.length }} 项</span>
+      </label>
         </template>
       </FileToolbar>
       <div v-if="strmPrompt.showPrompt.value && !strmGenerating" class="strm-prompt-bar">
@@ -1156,7 +1275,7 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
         <div class="browser__main">
           <FileTable
             :key="browserRenderKey"
-            :files="files"
+            :files="directoryResults"
             :view="view"
             :loading="browserFileLoading"
             :is-admin="isAdmin"
@@ -1170,6 +1289,7 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
             :create-folder="fileActions.createFolder"
             :delete-file="fileActions.deleteFile"
             :download-file="fileActions.downloadFile"
+            :play-in-vid-hub="playFileInVidHub"
             :move-file="fileActions.requestSingleMove"
             :copy-file="fileActions.requestSingleCopy"
             :batch-delete-files="fileActions.requestBatchDelete"
@@ -1331,6 +1451,43 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
 </template>
 
 <style scoped>
+.browser__directory-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.browser__directory-search input {
+  width: clamp(115px, 18vw, 225px);
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+
+.scrape-source-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+.scrape-source-banner a { color: var(--brand); text-decoration: underline; }
+.scrape-source-options {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.scrape-source-options :deep(button) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .browser {
   display: flex;
   flex-direction: column;

@@ -83,6 +83,13 @@ function saveSortKey(key: SortKey) {
 const tasks = ref<StrmTask[]>([]);
 const selectedTaskId = ref<number | null>(null);
 const scopeOpen = ref(false);
+const pansouKeyword = ref("");
+const pansouHome = "http://127.0.0.1:3000/";
+
+function followUpSearchUrl(title: string) {
+  const params = new URLSearchParams({ q: title.trim().slice(0, 120), refresh: "1" });
+  return `${pansouHome}?${params}`;
+}
 const scopeLoading = ref(false);
 const excludedScopeDirs = ref<string[]>([]);
 const items = ref<StrmScrapeItem[]>([]);
@@ -512,6 +519,14 @@ function statusMarkTitle(item: StrmScrapeItem) {
   return statusTitle(item.status);
 }
 
+function sourceFolderHref(item: StrmScrapeItem) {
+  const query = new URLSearchParams({
+    scrapeTask: String(selectedTaskId.value),
+    scrapeItem: item.id,
+  });
+  return `/?${query}`;
+}
+
 function trimSlashes(input: string) {
   return String(input || "").replace(/^\/+|\/+$/g, "");
 }
@@ -623,15 +638,16 @@ async function applyMatch() {
   }
 }
 
-async function clearMatchAndComplete() {
+async function deleteMatchMetadata() {
   const item = matchItem.value;
-  if (!item || !selectedTaskId.value || matchApplying.value) return;
+  const taskId = selectedTaskId.value;
+  if (!item || !taskId || matchApplying.value) return;
   try {
     await confirm({
-      title: "取消错误匹配",
-      message: `确认「${item.title}」在 TMDB 中没有对应影片？将清理由 STRM 刮削生成的匹配元数据并标记完成，网盘文件和 STRM 文件不受影响。`,
+      title: "删除海报和元数据",
+      message: `删除「${item.title}」在 ${rematchSourceDir.value} 的本地海报、刮削图片和 NFO，并设为手动完成。播放用的 .strm、字幕和网盘文件会保留。`,
       icon: "warning",
-      confirmText: "取消匹配并完成",
+      confirmText: "删除海报和元数据",
       danger: true,
     });
   } catch {
@@ -641,16 +657,16 @@ async function clearMatchAndComplete() {
   try {
     const mediaType = matchSearchType.value === "auto" ? item.media_type : matchSearchType.value;
     const updated = await markStrmScrapeNormal({
-      strm_task_id: selectedTaskId.value,
+      strm_task_id: taskId,
       item_id: item.id,
       media_type: mediaType,
       clear_match: true,
     });
     if (!replaceItem(updated)) await loadItems({ silent: true, preserveLoaded: true });
-    toast.success("已取消匹配并标记完成");
+    toast.success("已删除海报和元数据");
     closeRematch();
   } catch (e) {
-    toast.error(getApiErrorMessage(e, "取消匹配失败"));
+    toast.error(getApiErrorMessage(e, "删除海报和元数据失败"));
   } finally {
     matchApplying.value = false;
   }
@@ -810,6 +826,12 @@ defineExpose({
         >
           {{ scopeLabel }}
         </AppButton>
+        <form class="scrape-pansou" role="search" aria-label="PanSou 搜索"
+          :action="pansouHome" method="get" target="_blank" rel="noopener noreferrer">
+          <input v-model.trim="pansouKeyword" name="q" type="search" maxlength="120" required
+            aria-label="PanSou 搜索片名" placeholder="搜索缺少的影片" />
+          <AppButton type="submit" variant="secondary" :disabled="!pansouKeyword">PanSou 搜索</AppButton>
+        </form>
       </div>
       <div class="scrape-panel__head-actions">
         <div class="scrape-search-expand" :class="{ 'scrape-search-expand--open': searchOpen }">
@@ -1078,14 +1100,18 @@ defineExpose({
                     "
                   />
                 </span>
-                <span
+                <a
                   v-if="item.tv_state === 'updating'"
                   class="scrape-card__updating"
-                  title="追更中"
+                  :href="followUpSearchUrl(item.title)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :aria-label="`在 PanSou 搜索 ${item.title} 的最新资源`"
+                  title="在 PanSou 搜索最新资源"
                 >
                   <SvgIcon name="bolt" size="1em" />
                   追更
-                </span>
+                </a>
 
                 <div v-if="isItemBusy(item)" class="scrape-card__busy" title="正在刮削">
                   <BusySpinner :size="22" color="#fff" />
@@ -1140,8 +1166,14 @@ defineExpose({
                 </div>
               </div>
               <div class="scrape-card__meta">
-                <div class="scrape-card__title" :title="item.title">{{ item.title }}</div>
-                <div class="scrape-card__sub">
+                <div class="scrape-card__title-row">
+                  <div class="scrape-card__title" :title="item.title">{{ item.title }}</div>
+                  <a v-if="selectedTaskId" :href="sourceFolderHref(item)" target="_blank" rel="noopener noreferrer"
+                    class="scrape-card__source-link" :aria-label="`打开源目录：${item.title}`" title="打开源目录">
+                    <SvgIcon name="badge-folder" size="16" />
+                  </a>
+                </div>
+                <div class="scrape-card__sub" :title="`STRM 位置：${item.strm_name || item.rel_dir || '/'}`">
                   <span>{{ item.media_type === "tv" ? "剧集" : "电影" }}</span>
                   <span v-if="item.year && item.tv_state !== 'updating'">· {{ item.year }}</span>
                   <span
@@ -1150,6 +1182,7 @@ defineExpose({
                   >
                     · {{ episodeProgressText(item) }}
                   </span>
+                  <span v-if="item.folder_name || item.strm_name"> · {{ item.strm_name || item.folder_name }}</span>
                 </div>
               </div>
             </article>
@@ -1223,14 +1256,14 @@ defineExpose({
         </div>
         <div class="scrape-match__foot">
           <AppButton
-            v-if="String(matchItem.tmdb_id || '').trim()"
+            v-if="matchItem.has_poster || matchItem.has_nfo || matchItem.tmdb_id"
             class="scrape-match__clear"
             type="button"
             variant="danger"
             :disabled="matchApplying"
-            @click="clearMatchAndComplete"
+            @click="deleteMatchMetadata"
           >
-            无匹配
+            删除海报和元数据
           </AppButton>
           <AppButton
             type="button"
@@ -1267,6 +1300,18 @@ defineExpose({
 </template>
 
 <style scoped>
+.scrape-pansou { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.scrape-pansou input {
+  width: clamp(110px, 15vw, 200px);
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--surface);
+}
+.scrape-pansou button { flex-shrink: 0; white-space: nowrap; }
+
 .scrape-panel {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1310,6 +1355,7 @@ defineExpose({
 }
 .scrape-panel__head-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -1775,6 +1821,8 @@ defineExpose({
   backdrop-filter: blur(6px);
   box-shadow: 0 4px 12px rgba(14, 165, 233, 0.28);
 }
+.scrape-card__updating:hover { background: #0369a1; }
+.scrape-card__updating:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .scrape-card__updating i, .scrape-card__updating .lp-svg-icon {
   font-size: 10px;
 }
@@ -1876,6 +1924,21 @@ defineExpose({
 .scrape-card__meta {
   padding: 10px 10px 12px;
   background: var(--surface);
+}
+.scrape-card__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.scrape-card__source-link {
+  flex-shrink: 0;
+  color: var(--brand);
+  line-height: 1;
+}
+.scrape-card__source-link:hover,
+.scrape-card__source-link:focus-visible {
+  color: var(--text);
 }
 .scrape-card__title {
   font-size: 13px;

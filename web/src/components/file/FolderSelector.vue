@@ -46,6 +46,9 @@ const props = withDefaults(
     rootAnchor?: { parentId: string; path: string; label?: string };
     // 同层多选子目录。
     multiSelect?: boolean;
+    preferRecent?: boolean;
+    preferredFilm?: string;
+    preferredVersion?: string;
     // 多选值仍表示被选中的目录，但复选框反向显示：未勾选代表命中该值。
     inverseSelectionDisplay?: boolean;
     // 受控已选目录；传入后跨目录浏览保留，并由父组件汇总。
@@ -99,8 +102,8 @@ const error = ref("");
 const dirs = ref<FileItem[]>([]);
 const breadcrumb = ref<Crumb[]>([ROOT]);
 const filterKeyword = ref("");
-const sortKey = ref<FolderSortKey>("name");
-const sortOrder = ref<SortOrder>("asc");
+const sortKey = ref<FolderSortKey>(props.preferRecent ? "modified" : "name");
+const sortOrder = ref<SortOrder>(props.preferRecent ? "desc" : "asc");
 const creating = ref(false);
 const showCreateInput = ref(false);
 const newFolderName = ref("");
@@ -405,9 +408,39 @@ const filteredDirs = computed(() => {
   return visibleDirs.value.filter((d) => (d.name || "").toLowerCase().includes(kw));
 });
 
+function normalizedTitle(value: string) {
+  return value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+function versionKeywords(value: string) {
+  return new Set(value.normalize("NFKC").toLowerCase().match(
+    /(?<![a-z0-9])(?:19\d{2}|20\d{2}|2160p|1080p|720p|4k|hdr10\+?|hdr|dv|web[- .]?dl|bluray|remux)(?![a-z0-9])/g,
+  )?.map(keyword => keyword === "2160p" ? "4k" : keyword.replace(/[- .]/g, "")) ?? []);
+}
+
+const prioritizeFilm = ref(true);
+const filmMatchScores = computed(() => {
+  const film = normalizedTitle(props.preferredFilm ?? "");
+  const scores = new Map<string, number>();
+  if (!film) return scores;
+  const preferred = versionKeywords(props.preferredVersion ?? "");
+  for (const dir of visibleDirs.value) {
+    const name = dir.name || "";
+    if (!normalizedTitle(name).includes(film)) continue;
+    const actual = versionKeywords(name);
+    const shared = [...preferred].filter(keyword => actual.has(keyword)).length;
+    scores.set(String(dir.id), 1 + shared);
+  }
+  return scores;
+});
+
 const sortedDirs = computed(() => {
   const order = sortOrder.value === "desc" ? -1 : 1;
   return [...filteredDirs.value].sort((a, b) => {
+    if (prioritizeFilm.value && props.preferredFilm) {
+      const rank = (filmMatchScores.value.get(String(b.id)) ?? 0) - (filmMatchScores.value.get(String(a.id)) ?? 0);
+      if (rank) return rank;
+    }
     if (sortKey.value === "modified") {
       const ta = Date.parse(a.mod_time || "") || 0;
       const tb = Date.parse(b.mod_time || "") || 0;
@@ -482,6 +515,7 @@ function sortClass(key: FolderSortKey): SortOrder | "" {
 }
 
 function toggleSort(key: FolderSortKey) {
+  prioritizeFilm.value = false;
   if (sortKey.value === key) {
     sortOrder.value = sortOrder.value === "asc" ? "desc" : "asc";
     return;
@@ -887,6 +921,7 @@ watch(
                   <div class="folder-name-cell">
                     <span class="folder-name-icon"><SvgIcon name="badge-folder" :size="18" /></span>
                     <span class="folder-name-text" :title="dir.name">{{ dir.name }}</span>
+                    <span v-if="(filmMatchScores.get(String(dir.id)) ?? 0) > 0" class="film-match">片名匹配</span>
                   </div>
                   <span class="folder-time-cell">
                     <span class="folder-time-cell__full">{{ formatTime(dir.mod_time) }}</span>
@@ -938,6 +973,13 @@ watch(
 </template>
 
 <style scoped>
+.film-match {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-inline-start: 6px;
+}
+
 .folder-selector {
   display: flex;
   flex-direction: column;

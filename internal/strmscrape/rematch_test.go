@@ -111,6 +111,15 @@ func TestClearMatchRemovesMetadataByType(t *testing.T) {
 	ownedPoster := filepath.Join(show, "poster.jpg")
 	userPoster := filepath.Join(show, "fanart.jpg")
 	subtitle := filepath.Join(show, "S01E01.ass")
+	nested := filepath.Join(show, "另一部剧")
+	season := filepath.Join(show, "Season 01")
+	mustMkdir(t, nested)
+	mustMkdir(t, season)
+	nestedPoster := filepath.Join(nested, "poster.jpg")
+	episodeNFO := filepath.Join(season, "S01E01.nfo")
+	mustWrite(t, nestedPoster, "preserve")
+	mustWrite(t, filepath.Join(nested, "S01E01.strm"), "x")
+	mustWrite(t, episodeNFO, "delete")
 	for path, body := range map[string]string{
 		strmPath:    "x",
 		ownedNFO:    "<tvshow><title>错误作品</title><tmdbid>123</tmdbid></tvshow>\n",
@@ -144,12 +153,12 @@ func TestClearMatchRemovesMetadataByType(t *testing.T) {
 	if !item.ManualDone || item.TMDBID != "" || item.Title != "自制作品" {
 		t.Fatalf("错误匹配未正确取消：%+v", item)
 	}
-	for _, path := range []string{ownedNFO, ownedPoster, userPoster} {
+	for _, path := range []string{ownedNFO, ownedPoster, userPoster, episodeNFO} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("元数据未清理：%s", path)
 		}
 	}
-	for _, path := range []string{strmPath, subtitle} {
+	for _, path := range []string{strmPath, subtitle, nestedPoster} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("非元数据不应删除：%s: %v", path, err)
 		}

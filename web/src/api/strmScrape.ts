@@ -1,5 +1,6 @@
 import { http } from "./client";
 import type { FileItem } from "./types";
+import type { Crumb } from "@/stores/browser";
 
 export type StrmScrapeWriteMode = "missing_only" | "overwrite";
 export type StrmScrapeItemStatus = "ok" | "miss" | "doubt";
@@ -187,4 +188,16 @@ export function markStrmScrapeNormal(input: {
 
 export function rescrapeStrmScrapeItem(input: { strm_task_id: number; item_id: string }) {
   return http.post<StrmScrapeRematchResult>("/admin/strm-scrape/rescrape", input);
+}
+
+export interface StrmScrapeSourceLocation {
+  account_id: number;
+  crumbs: Crumb[];
+}
+
+export function fetchStrmScrapeSourceLocations(taskId: number, itemId: string) {
+  return http.get<{ locations: StrmScrapeSourceLocation[]; unresolved: number }>("/admin/strm-scrape/source-locations", {
+    strm_task_id: taskId,
+    item_id: itemId,
+  });
 }
